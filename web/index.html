@@ -1635,6 +1635,7 @@
               <button class="suggestion" data-prompt="Crie um script em Python para organizar minha pasta de downloads por tipo de arquivo e teste."><span class="k">Code</span><span class="t">Criar script Python para organizar downloads</span></button>
               <button class="suggestion" data-prompt="Liste os arquivos e pastas do diretório atual e me diga o que tem lá."><span class="k">Agent</span><span class="t">Listar os arquivos do diretório atual</span></button>
               <button class="suggestion" data-prompt="Quero criar um bot simples. Monte um plano passo a passo para eu começar."><span class="k">Build</span><span class="t">Montar um plano para criar um bot</span></button>
+              <button class="suggestion" data-prompt="/modelo"><span class="k">Modelo</span><span class="t">Ver e trocar o modelo pelo chat (/modelo)</span></button>
             </div>
             <button class="surprise" id="surpriseBtn" type="button">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="3"/></svg>
@@ -1671,7 +1672,7 @@
               </button>
             </div>
           </div>
-          <div class="hint"><b>Enter</b> envia • <b>Shift+Enter</b> quebra linha • anexe imagens e arquivos • <b>Modo voz</b> fala e ouve • <b>Ctrl+,</b> configurações</div>
+          <div class="hint"><b>Enter</b> envia • <b>Shift+Enter</b> quebra linha • <b>/modelo</b> troca o modelo • <b>/ajuda</b> comandos • <b>Ctrl+,</b> configurações</div>
         </div>
       </div>
     </main>
@@ -3096,13 +3097,229 @@ nexus</code>
       }
     }
 
+    /* ---------------- comandos do chat (/modelo, /provedor) ---------------- */
+    let lastModelChoices = [];
+
+    function normText(s) {
+      return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+    }
+
+    function botNote(markdown) {
+      appendMessage('assistant', markdown, true);
+      updateWelcome();
+    }
+
+    function modelLabel(m) {
+      return (m.name && m.name !== m.id) ? (m.name + ' — `' + m.id + '`') : ('`' + m.id + '`');
+    }
+
+    function modelChoiceList(models) {
+      lastModelChoices = models.slice(0, 20);
+      return lastModelChoices
+        .map((m, i) => (i + 1) + '. ' + modelLabel(m) + (m.context_length ? '  ·  ' + shortNumber(m.context_length) + ' ctx' : ''))
+        .join('\n');
+    }
+
+    async function ensureModels() {
+      if (!allModels.length) {
+        modelsLoaded = false;
+        modelsLoading = false;
+        await loadModels();
+      }
+      return allModels;
+    }
+
+    async function applyModel(modelId, name) {
+      selectedModel = modelId;
+      renderSelectedModel();
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: activeProvider, model: modelId }),
+        });
+        if (!r.ok) throw new Error('falha ao salvar');
+      } catch (e) {
+        toast('Não consegui salvar o modelo', true);
+        return false;
+      }
+      if (modelPill) modelPill.textContent = modelId.split('/').pop().slice(0, 16);
+      if (modelTag) modelTag.textContent = 'modelo: ' + modelId + ' • ' + providerMeta().label;
+      botNote('✅ Modelo ativo: **' + (name || modelId) + '**\n`' + modelId + '`\nProvedor: **'
+        + providerMeta().label + '**. É só continuar a conversa.');
+      return true;
+    }
+
+    function commandHelp() {
+      botNote([
+        '**Comandos do chat**',
+        '`/modelo` — mostra o modelo atual e a lista numerada',
+        '`/modelo 2` — escolhe o número da lista',
+        '`/modelo flash` — troca buscando pelo nome ou pelo ID',
+        '`/modelo deepseek-ai/DeepSeek-V4-Flash-0731` — usa o ID exato',
+        '`/modelos` — lista os modelos do provedor ativo',
+        '`/provedor` — mostra o provedor ativo',
+        '`/provedor dahl` ou `/provedor openrouter` — troca de provedor',
+        '',
+        'O botão de modelo no topo (ou `Ctrl+,` → IA) continua funcionando.',
+      ].join('\n'));
+    }
+
+    async function currentModelSummary() {
+      const ms = await ensureModels();
+      const cur = selectedModel || (ms[0] && ms[0].id) || '';
+      const info = modelsInfo[cur];
+      return 'Modelo atual: **' + ((info && info.name) || cur || '—') + '**\n`' + cur + '` · provedor **' + providerMeta().label + '**';
+    }
+
+    async function switchProviderCommand(arg) {
+      const p = normText(arg);
+      const target = p === 'dahl' ? 'dahl' : (p === 'openrouter' || p === 'or' || p === 'open router' ? 'openrouter' : '');
+      if (!target) {
+        botNote('Use `/provedor dahl` ou `/provedor openrouter` (sem argumento eu mostro o atual).');
+        return;
+      }
+      if (target === activeProvider) {
+        botNote('Já está no provedor **' + providerMeta().label + '**.');
+        return;
+      }
+      activeProvider = target;
+      selectedModel = PROVIDER_META[target].defaultModel;
+      modelsLoaded = false; modelsLoading = false; allModels = []; modelsInfo = {};
+      setProviderUI(target, { resetKeyInput: true });
+      renderSelectedModel();
+      try {
+        await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: target, model: selectedModel }),
+        });
+      } catch (e) {}
+      modelsLoaded = false; modelsLoading = false;
+      await loadModels();
+      let hasKey = false;
+      try {
+        const r = await fetch('/api/account/key', { cache: 'no-store' });
+        const d = await r.json();
+        renderKeyAccount(d);
+        hasKey = !!(d.keys && d.keys[target] && d.keys[target].hasKey);
+      } catch (e) {}
+      loadConfig();
+      botNote('🔁 Provedor agora é **' + PROVIDER_META[target].label + '**.\nModelo: `' + selectedModel + '`\n'
+        + (hasKey ? 'Chave conectada ✅' : '⚠️ Sem chave deste provedor — abra **Configurações → Conta** e cole a sua.'));
+    }
+
+    async function handleChatCommand(raw) {
+      const text = String(raw || '').trim();
+      if (!text.startsWith('/')) return false;
+      const parts = text.slice(1).split(/\s+/);
+      const cmd = normText(parts[0]);
+      const arg = parts.slice(1).join(' ').trim();
+
+      if (['ajuda', 'help', 'comandos', 'comando', '?'].includes(cmd)) {
+        commandHelp();
+        return true;
+      }
+
+      if (['provedor', 'provider'].includes(cmd)) {
+        if (!arg) {
+          botNote('Provedor ativo: **' + providerMeta().label + '**.\nTroque com `/provedor dahl` ou `/provedor openrouter`.');
+        } else {
+          await switchProviderCommand(arg);
+        }
+        return true;
+      }
+
+      if (['modelos', 'models', 'lista'].includes(cmd)) {
+        const ms = await ensureModels();
+        if (!ms.length) { botNote('Não consegui carregar a lista agora. Tente de novo em instantes.'); return true; }
+        botNote('**Modelos — ' + providerMeta().label + '** (' + ms.length + ')\n\n' + modelChoiceList(ms)
+          + '\n\nEscolha com `/modelo 1`, `/modelo 2`… ou `/modelo <nome>`.');
+        return true;
+      }
+
+      if (['modelo', 'model'].includes(cmd)) {
+        // Permite já indicar o provedor: /modelo dahl/<id>, /modelo openrouter/<id> ou /modelo dahl
+        const pref = normText(arg);
+        for (const p of ['dahl', 'openrouter']) {
+          if (pref === p) { await switchProviderCommand(p); return true; }
+          if (pref.startsWith(p + '/') || pref.startsWith(p + ':')) {
+            const rest = arg.slice(p.length + 1).trim();
+            if (p !== activeProvider) {
+              await switchProviderCommand(p);
+              if (!rest) return true;
+            }
+            return await handleChatCommand('/modelo ' + rest);
+          }
+        }
+
+        const ms = await ensureModels();
+        if (!arg) {
+          const list = ms.length ? ('\n\n**Disponíveis:**\n' + modelChoiceList(ms)) : '';
+          botNote((await currentModelSummary()) + list
+            + '\n\nTroque com `/modelo 1`..`/modelo 20`, `/modelo <nome>` ou `/modelo <id>`.');
+          return true;
+        }
+
+        if (!ms.length) {
+          botNote('Não consegui carregar a lista do provedor agora. Tente de novo em instantes.');
+          return true;
+        }
+
+        if (/^\d+$/.test(arg)) {
+          const idx = Number(arg) - 1;
+          const pick = lastModelChoices[idx];
+          if (!pick) {
+            botNote('Esse número não está na lista. Digite `/modelos` para ver as opções.');
+            return true;
+          }
+          await applyModel(pick.id, pick.name);
+          return true;
+        }
+
+        const q = normText(arg);
+        const exact = ms.find((m) => normText(m.id) === q);
+        if (exact) { await applyModel(exact.id, exact.name); return true; }
+
+        let matches = ms.filter((m) => normText(m.id).includes(q) || normText(m.name || '').includes(q));
+        if (matches.length === 1) { await applyModel(matches[0].id, matches[0].name); return true; }
+
+        if (matches.length > 1) {
+          botNote('Encontrei ' + matches.length + ' modelos com **' + arg + '**:\n\n' + modelChoiceList(matches)
+            + '\n\nEscolha com `/modelo 1`..`/modelo ' + Math.min(matches.length, 20) + '` ou seja mais específico.');
+          return true;
+        }
+
+        if (arg.includes('/')) {
+          await applyModel(arg, '');
+          return true;
+        }
+
+        botNote('Nenhum modelo com **' + arg + '** em ' + providerMeta().label + '. Digite `/modelos` para ver a lista.');
+        return true;
+      }
+
+      botNote('Comando não reconhecido: `' + text + '`\nDigite `/ajuda` para ver os comandos.');
+      return true;
+    }
+
     async function send(textOverride) {
-      if (busy) return;
       voiceAutoSend = false;
       stopSpeaking();
       const text = (textOverride != null ? textOverride : input.value).trim();
       const atts = attachments.slice();
       if (!text && !atts.length) return;
+
+      // Comandos do chat (/modelo, /provedor, /modelos…): não vão para a IA.
+      if (text.startsWith('/') && !atts.length) {
+        if (textOverride == null) { input.value = ''; autoResize(); }
+        appendMessage('user', text, true);
+        await handleChatCommand(text);
+        input.focus();
+        return;
+      }
+
+      if (busy) return;
       if (textOverride == null) { input.value = ''; autoResize(); }
 
       stickToBottom = true;

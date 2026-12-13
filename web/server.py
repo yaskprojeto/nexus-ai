@@ -1744,6 +1744,12 @@ def post_settings():
         current = current_account_settings()
         merged = dict(current)
         merged.update(data)
+        # Trocou de provedor sem mandar modelo? Usa o modelo padrão do provedor novo.
+        if "model" not in data:
+            old_provider = str(current.get("provider") or PROVIDER_DEFAULT).strip().lower()
+            new_provider = str(merged.get("provider") or "").strip().lower()
+            if new_provider in PROVIDERS and new_provider != old_provider:
+                merged["model"] = FALLBACK_MODELS_BY_PROVIDER[new_provider][0]["id"]
         saved = save_current_settings(merged)
     except RuntimeError:
         return jsonify({"error": "Entre na sua conta para salvar as configurações."}), 401
