@@ -67,7 +67,72 @@ except Exception:
 # Chave global. No modo hospedado ela é IGNORADA: cada conta usa a própria
 # chave. Localmente (sem NEXUS_HOSTED) ela serve de conveniência para testes.
 OWNER_KEY = os.getenv("OPENROUTER_KEY", "").strip()
-BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+OPENROUTER_BASE = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+# Mantido para compatibilidade (validação da chave OpenRouter etc.).
+BASE_URL = OPENROUTER_BASE
+
+# Provedores de chat. Cada conta pode escolher o seu e conectar a própria chave.
+# - openrouter: padrão, compatível com o comportamento histórico do site.
+# - dahl: API OpenAI-compatível (https://dahl.global). Chave começa com "dahl_".
+PROVIDER_DEFAULT = os.getenv("NEXUS_PROVIDER", "openrouter").strip().lower()
+if PROVIDER_DEFAULT not in {"openrouter", "dahl"}:
+    PROVIDER_DEFAULT = "openrouter"
+
+PROVIDER_KEYS_PAGE = {
+    "openrouter": "https://openrouter.ai/keys",
+    "dahl": "https://dahl.global/account",
+}
+
+PROVIDERS = {
+    "openrouter": {
+        "label": "OpenRouter",
+        "base": OPENROUTER_BASE,
+        "extra_headers": {
+            "HTTP-Referer": "http://localhost:8080",
+            "X-Title": "NEXUS AI",
+        },
+    },
+    "dahl": {
+        "label": "Dahl",
+        "base": "https://inference.dahl.global/v1",
+        "extra_headers": {},
+    },
+}
+
+# Lista reserva caso o `/models` do provedor falhe.
+FALLBACK_MODELS_BY_PROVIDER = {
+    "openrouter": [
+        {"id": "deepseek/deepseek-chat", "name": "DeepSeek Chat", "context_length": 64000},
+        {"id": "deepseek/deepseek-r1", "name": "DeepSeek R1", "context_length": 64000},
+        {"id": "openai/gpt-4o-mini", "name": "GPT-4o mini", "context_length": 128000},
+        {"id": "openai/gpt-4o", "name": "GPT-4o", "context_length": 128000},
+        {"id": "anthropic/claude-3.5-sonnet", "name": "Claude 3.5 Sonnet", "context_length": 200000},
+        {"id": "google/gemini-2.0-flash-001", "name": "Gemini 2.0 Flash", "context_length": 1000000},
+        {"id": "meta-llama/llama-3.3-70b-instruct", "name": "Llama 3.3 70B", "context_length": 131072},
+        {"id": "qwen/qwen-2.5-72b-instruct", "name": "Qwen 2.5 72B", "context_length": 131072},
+    ],
+    "dahl": [
+        {"id": "deepseek-ai/DeepSeek-V4-Flash-0731", "name": "DeepSeek V4 Flash", "context_length": 400000},
+        {"id": "MiniMaxAI/MiniMax-M2.7", "name": "MiniMax M2.7", "context_length": 180000},
+        {"id": "zai-org/GLM-5.3-Flash", "name": "GLM 5.3 Flash", "context_length": 400000},
+    ],
+}
+
+# Contexto conhecido dos modelos Dahl (o /v1/models deles não informa).
+DAHL_CONTEXT = {
+    "MiniMaxAI/MiniMax-M2.7": 180000,
+    "deepseek-ai/DeepSeek-V4-Flash-0731": 400000,
+    "zai-org/GLM-5.3-Flash": 400000,
+}
+
+def provider_base(provider: str) -> str:
+    p = PROVIDERS.get(provider)
+    return p["base"] if p else OPENROUTER_BASE
+
+
+def provider_headers(provider: str) -> dict:
+    p = PROVIDERS.get(provider)
+    return dict(p["extra_headers"]) if p else {}
 
 # Modo hospedado (Render/Docker): restringe as capacidades perigosas.
 # Ligue com NEXUS_HOSTED=1. Sem ele, o comportamento é o do Termux.
@@ -104,6 +169,8 @@ _KEY_MATERIAL = (
 CLAIM_TTL = timedelta(days=30)
 SESSION_KEY = "nexus_or_key"
 SESSION_KEY_INFO = "nexus_or_key_info"
+SESSION_KEY_DAHL = "nexus_dahl_key"
+SESSION_KEY_DAHL_INFO = "nexus_dahl_key_info"
 SESSION_INTEGRATIONS = "nexus_integrations"
 SESSION_INTEGRATIONS_INFO = "nexus_integrations_info"
 INTEGRATION_PROVIDERS = {"github": "GitHub", "vercel": "Vercel"}
@@ -146,6 +213,7 @@ DEFAULT_SYSTEM_PROMPT = (
 )
 
 DEFAULT_SETTINGS = {
+    "provider": PROVIDER_DEFAULT,
     "model": os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat"),
     "temperature": 0.4,
     "max_tokens": 1400,
@@ -169,7 +237,7 @@ FALLBACK_MODELS = [
 _lock = threading.Lock()
 _settings = dict(DEFAULT_SETTINGS)
 _account_settings: dict[str, dict] = {}
-_models_cache = {"at": 0.0, "data": None}
+_models_cache: dict[str, dict] = {}
 
 
 def _to_float(value):
@@ -193,6 +261,8 @@ def load_settings() -> dict:
 
 def sanitize_settings(data: dict) -> dict:
     out = dict(DEFAULT_SETTINGS)
+    if isinstance(data.get("provider"), str) and data["provider"].strip().lower() in PROVIDERS:
+        out["provider"] = data["provider"].strip().lower()
     if isinstance(data.get("model"), str) and data["model"].strip():
         out["model"] = data["model"].strip()[:200]
     try:
@@ -448,6 +518,17 @@ def current_account_settings() -> dict:
     return settings_for_account(account_id)
 
 
+def current_provider() -> str:
+    """Provedor de chat ativo para a conta logada."""
+    p = session.get("nexus_provider")
+    if isinstance(p, str) and p in PROVIDERS:
+        return p
+    s = current_account_settings()
+    if s.get("provider") in PROVIDERS:
+        return s["provider"]
+    return PROVIDER_DEFAULT
+
+
 def save_current_settings(data: dict) -> dict:
     """Salva as configurações da conta logada."""
     try:
@@ -565,6 +646,50 @@ def validate_openrouter_key(key: str):
     return None, {"error": f"A OpenRouter respondeu {r.status_code}. Tente de novo."}
 
 
+def validate_dahl_key(key: str):
+    """Confere a chave direto no Dahl (GET /tokens/current).
+
+    Retorna (True, info) se válida, (False, erro) se inválida e
+    (None, erro) quando não deu para verificar agora.
+    """
+    key = (key or "").strip()
+    if not key.startswith("dahl_") or len(key) < 30:
+        return False, {"error": "Isso não parece uma chave do Dahl (deve começar com dahl_)."}
+    try:
+        base = provider_base("dahl")
+        if base.endswith("/v1"):
+            base = base[: -len("/v1")]
+        r = requests.get(
+            f"{base}/tokens/current",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=25,
+        )
+    except requests.RequestException:
+        return None, {"error": "Não consegui falar com o Dahl agora. Tente de novo."}
+    if r.status_code == 200:
+        try:
+            data = r.json() or {}
+        except Exception:
+            data = {}
+        info = {
+            "label": "Dahl",
+            "available_tokens": _to_float(data.get("available_tokens")),
+            "checked_at": int(time.time()),
+        }
+        return True, info
+    if r.status_code in (401, 403):
+        return False, {"error": "O Dahl recusou esta chave. Ela é inválida, foi apagada ou expirou."}
+    if r.status_code == 429:
+        return None, {"error": "O Dahl pediu para esperar um pouco. Tente em alguns minutos."}
+    return None, {"error": f"O Dahl respondeu {r.status_code}. Tente de novo."}
+
+
+def validate_provider_key(provider: str, key: str):
+    if provider == "dahl":
+        return validate_dahl_key(key)
+    return validate_openrouter_key(key)
+
+
 def _encrypt_text(text: str) -> str:
     """AES-256-GCM. Formato do token: v1.<base64url(nonce(12) + tag(16) + ciphertext)>."""
     if AES is None or _KEY_MATERIAL is None:
@@ -625,25 +750,46 @@ def read_key_claim(token: str) -> dict | None:
     return {"account_id": account_id, "key": key}
 
 
-def set_session_key(key: str, info: dict | None = None) -> None:
-    session[SESSION_KEY] = _encrypt_text(key)
-    session[SESSION_KEY_INFO] = info or {}
+def _session_slots(provider: str) -> tuple[str, str]:
+    """(chave, info) no cookie de sessão, por provedor."""
+    if provider == "dahl":
+        return SESSION_KEY_DAHL, SESSION_KEY_DAHL_INFO
+    return SESSION_KEY, SESSION_KEY_INFO
 
 
-def current_api_key() -> str:
-    """Chave da conta logada. No modo hospedado não existe fallback global."""
-    token = session.get(SESSION_KEY)
+def set_session_key(key: str, info: dict | None = None, provider: str | None = None) -> None:
+    provider = provider or current_provider()
+    k, i = _session_slots(provider)
+    session[k] = _encrypt_text(key)
+    session[i] = info or {}
+
+
+def delete_session_key(provider: str | None = None) -> None:
+    provider = provider or current_provider()
+    k, i = _session_slots(provider)
+    session.pop(k, None)
+    session.pop(i, None)
+
+
+def current_api_key(provider: str | None = None) -> str:
+    """Chave da conta logada para o provedor indicado (padrão: ativo).
+
+    No modo hospedado não existe fallback global.
+    """
+    provider = provider or current_provider()
+    token = session.get(_session_slots(provider)[0])
     if token:
         key = _decrypt_text(str(token))
         if key:
             return key
-    if not HOSTED and OWNER_KEY:
+    if provider == "openrouter" and not HOSTED and OWNER_KEY:
         return OWNER_KEY
     return ""
 
 
-def current_key_info() -> dict:
-    info = session.get(SESSION_KEY_INFO)
+def current_key_info(provider: str | None = None) -> dict:
+    provider = provider or current_provider()
+    info = session.get(_session_slots(provider)[1])
     return info if isinstance(info, dict) else {}
 
 
@@ -1228,22 +1374,43 @@ def auth_logout():
     return jsonify({"ok": True})
 
 
-def _key_payload(key: str, info: dict | None = None) -> dict:
+def _key_payload(key: str, info: dict | None = None, provider: str | None = None) -> dict:
+    provider = provider or current_provider()
     return {
         "ok": True,
+        "provider": provider,
         "hasKey": True,
         "account": session.get("nexus_account") or "",
         "keyMasked": mask_key(key),
-        "keyInfo": info or current_key_info(),
+        "keyInfo": info or current_key_info(provider),
+    }
+
+
+def _keys_status() -> dict:
+    """Status de chave de todos os provedores + o provedor ativo."""
+    keys = {}
+    for p in PROVIDERS:
+        k = current_api_key(p)
+        if k:
+            keys[p] = {"hasKey": True, "keyMasked": mask_key(k), "keyInfo": current_key_info(p)}
+        else:
+            keys[p] = {"hasKey": False, "keyMasked": "", "keyInfo": {}}
+    active = current_provider()
+    a = keys.get(active) or {"hasKey": False, "keyMasked": "", "keyInfo": {}}
+    return {
+        "ok": True,
+        "provider": active,
+        "keys": keys,
+        "hasKey": a["hasKey"],
+        "keyMasked": a["keyMasked"],
+        "keyInfo": a["keyInfo"],
+        "account": session.get("nexus_account") or "",
     }
 
 
 @app.get("/api/account/key")
 def account_key_get():
-    key = current_api_key()
-    if not key:
-        return jsonify({"ok": True, "hasKey": False, "keyMasked": "", "keyInfo": {}})
-    return jsonify(_key_payload(key))
+    return jsonify(_keys_status())
 
 
 @app.post("/api/account/key")
@@ -1252,25 +1419,31 @@ def account_key_set():
     if _login_blocked(ip):
         return jsonify({"error": "Muitas tentativas. Aguarde alguns minutos."}), 429
     data = request.get_json(silent=True) or {}
+    provider = str(data.get("provider") or data.get("service") or "").strip().lower()
+    if provider not in PROVIDERS:
+        provider = current_provider()
     key = str(data.get("key") or "").strip()
     if not key or len(key) > 200:
         _login_failed(ip)
-        return jsonify({"error": "Cole uma chave da OpenRouter."}), 400
-    ok, info = validate_openrouter_key(key)
+        return jsonify({"error": f"Cole uma chave do provedor selecionado ({PROVIDERS[provider]['label']})."}), 400
+    ok, info = validate_provider_key(provider, key)
     if ok is not True:
         _login_failed(ip)
         return jsonify({"error": info.get("error") or "Chave inválida."}), (401 if ok is False else 502)
     _login_succeeded(ip)
     session.permanent = True
-    set_session_key(key, info)
-    return jsonify(_key_payload(key, info))
+    set_session_key(key, info, provider)
+    return jsonify(_key_payload(key, info, provider))
 
 
 @app.delete("/api/account/key")
 def account_key_delete():
-    session.pop(SESSION_KEY, None)
-    session.pop(SESSION_KEY_INFO, None)
-    return jsonify({"ok": True, "hasKey": False, "keyMasked": "", "keyInfo": {}})
+    data = request.get_json(silent=True) or {}
+    provider = str(data.get("provider") or "").strip().lower()
+    if provider not in PROVIDERS:
+        provider = current_provider()
+    delete_session_key(provider)
+    return jsonify(_keys_status())
 
 
 @app.get("/api/account/integrations")
@@ -1524,9 +1697,11 @@ if sock is not None:
 @app.get("/api/config")
 def config():
     data = settings_for_request(current_account_settings())
-    key = current_api_key()
+    provider = current_provider()
+    key = current_api_key(provider)
     return jsonify({
         "model": data["model"],
+        "provider": provider,
         "hasKey": bool(key),
         "account": session.get("nexus_account") or "",
         "keyMasked": mask_key(key) if key else "",
@@ -1566,7 +1741,10 @@ def post_settings():
     if not isinstance(data, dict):
         return jsonify({"error": "JSON inválido"}), 400
     try:
-        saved = save_current_settings(data)
+        current = current_account_settings()
+        merged = dict(current)
+        merged.update(data)
+        saved = save_current_settings(merged)
     except RuntimeError:
         return jsonify({"error": "Entre na sua conta para salvar as configurações."}), 401
     if HOSTED:
@@ -1577,16 +1755,16 @@ def post_settings():
 @app.get("/api/models")
 def models():
     now = time.time()
-    with _lock:
-        cached = _models_cache["data"]
-        cached_at = _models_cache["at"]
-    if cached and now - cached_at < 3600:
-        return jsonify({"models": cached, "cached": True})
+    provider = current_provider()
+    entry = _models_cache.get(provider) or {"at": 0.0, "data": None}
+    if entry["data"] and now - entry["at"] < 3600:
+        return jsonify({"models": entry["data"], "provider": provider, "cached": True})
 
+    fallback = FALLBACK_MODELS_BY_PROVIDER.get(provider, FALLBACK_MODELS)
     try:
-        models_key = current_api_key()
+        models_key = current_api_key(provider)
         model_headers = {"Authorization": f"Bearer {models_key}"} if models_key else {}
-        r = requests.get(f"{BASE_URL}/models", headers=model_headers, timeout=25)
+        r = requests.get(f"{provider_base(provider)}/models", headers=model_headers, timeout=25)
         r.raise_for_status()
         raw = r.json().get("data") or []
         parsed = []
@@ -1601,10 +1779,12 @@ def models():
             pricing = item.get("pricing") or {}
             prompt = _to_float(pricing.get("prompt"))
             completion = _to_float(pricing.get("completion"))
+            ctx = item.get("context_length") or item.get("top_provider", {}).get("context_length") or DAHL_CONTEXT.get(mid)
             parsed.append({
                 "id": mid,
                 "name": item.get("name") or mid,
-                "context_length": item.get("context_length") or item.get("top_provider", {}).get("context_length"),
+                "provider": provider,
+                "context_length": ctx,
                 "prompt_price": pricing.get("prompt"),
                 "completion_price": pricing.get("completion"),
                 "prompt_per_million": round(prompt * 1_000_000, 4) if prompt is not None and prompt >= 0 else None,
@@ -1614,24 +1794,21 @@ def models():
             })
         parsed.sort(key=lambda m: m["id"])
         if parsed:
-            with _lock:
-                _models_cache["data"] = parsed
-                _models_cache["at"] = now
-            return jsonify({"models": parsed, "cached": False})
+            _models_cache[provider] = {"data": parsed, "at": now}
+            return jsonify({"models": parsed, "provider": provider, "cached": False})
     except Exception:
         pass
 
-    with _lock:
-        _models_cache["data"] = FALLBACK_MODELS
-        _models_cache["at"] = now
-    return jsonify({"models": FALLBACK_MODELS, "cached": False, "fallback": True})
+    _models_cache[provider] = {"data": fallback, "at": now}
+    return jsonify({"models": fallback, "provider": provider, "cached": False, "fallback": True})
 
 
 @app.post("/api/test-model")
 def test_model():
-    key = current_api_key()
+    provider = current_provider()
+    key = current_api_key(provider)
     if not key:
-        return jsonify({"ok": False, "error": "Conecte sua chave OpenRouter nas Configurações."})
+        return jsonify({"ok": False, "error": f"Conecte sua chave de {PROVIDERS.get(provider, {}).get('label', 'IA')} nas Configurações → Conta."})
 
     data = request.get_json(silent=True) or {}
     model = (data.get("model") or "").strip()
@@ -1640,14 +1817,14 @@ def test_model():
 
     started = time.time()
     try:
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        }
+        headers.update(provider_headers(provider))
         r = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "http://localhost:8080",
-                "X-Title": "NEXUS AI test",
-            },
+            f"{provider_base(provider)}/chat/completions",
+            headers=headers,
             json={
                 "model": model,
                 "messages": [{"role": "user", "content": "Responda apenas: ok"}],
@@ -1996,7 +2173,7 @@ def _tool_start_index(text: str) -> int:
 
 
 def friendly_api_error(status: int, body: str) -> str:
-    """Transforma erro da OpenRouter em uma frase limpa (sem JSON na tela)."""
+    """Transforma erro de um provedor em frase limpa (sem JSON na tela)."""
     message = ""
     try:
         data = json.loads(body or "{}")
@@ -2014,9 +2191,9 @@ def friendly_api_error(status: int, body: str) -> str:
         message = ""
 
     if status == 401 or status == 403:
-        return "A OpenRouter recusou a chave desta conta. Confira a chave em Configurações → Conta."
+        return "O provedor recusou a chave desta conta. Confira a chave em Configurações → Conta."
     if status == 402:
-        return "A conta OpenRouter está sem créditos para este modelo."
+        return "Esta conta está sem créditos/tokens para este modelo. Faça um top-up ou mude de modelo."
     if status == 404:
         return "O modelo escolhido não está disponível. Escolha outro em Configurações → IA."
     if status == 429:
@@ -2030,22 +2207,23 @@ def friendly_api_error(status: int, body: str) -> str:
         # Nunca devolve JSON bruto; limita e remove chaves/aspas de estrutura.
         message = re.sub(r"[\r\n]+", " ", message)[:220]
         return message
-    return f"A OpenRouter respondeu {status}. Tente de novo em instantes."
+    return f"O provedor respondeu {status}. Tente de novo em instantes."
 
 
 _RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
-def _post_chat(payload, headers, stream: bool, timeout):
-    """Chama a OpenRouter tentando de novo quando o provedor está ocupado.
+def _post_chat(payload, headers, stream: bool, timeout, base_url=None):
+    """Chama o provedor tentando de novo quando ele está ocupado.
 
     Os provedores gratuitos às vezes respondem 429/503 por alguns segundos.
     Sem isso, a pessoa via um erro no meio da conversa sem motivo.
     """
+    base_url = base_url or provider_base(current_provider())
     last = (0, "")
     for attempt in range(3):
         r = requests.post(
-            f"{BASE_URL}/chat/completions",
+            f"{base_url}/chat/completions",
             headers=headers,
             json=payload,
             stream=stream,
@@ -2062,7 +2240,8 @@ def _post_chat(payload, headers, stream: bool, timeout):
     raise RuntimeError(friendly_api_error(*last))
 
 
-def _open_stream(messages, settings, model, key):
+def _open_stream(messages, settings, model, key, provider=None):
+    provider = provider or current_provider()
     payload = {
         "model": model,
         "messages": messages,
@@ -2073,11 +2252,10 @@ def _open_stream(messages, settings, model, key):
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "http://localhost:8080",
-        "X-Title": "NEXUS AI",
         "Accept": "text/event-stream",
     }
-    r = _post_chat(payload, headers, stream=True, timeout=(15, 300))
+    headers.update(provider_headers(provider))
+    r = _post_chat(payload, headers, stream=True, timeout=(15, 300), base_url=provider_base(provider))
     return r
 
 
@@ -2112,13 +2290,13 @@ def _iter_model_stream(response, state):
             yield text
 
 
-def stream_chat(messages, settings, model, key):
+def stream_chat(messages, settings, model, key, provider=None):
     """Gera eventos SSE para o chat, com streaming e ferramentas."""
     steps = []
     for _ in range(6):
         state = {"reasoning": False, "content": False}
         try:
-            response = _open_stream(messages, settings, model, key)
+            response = _open_stream(messages, settings, model, key, provider)
         except Exception as e:
             yield {"type": "error", "error": str(e)}
             return
@@ -2230,10 +2408,11 @@ def stream_chat(messages, settings, model, key):
 
 @app.post("/api/chat/stream")
 def chat_stream():
-    key = current_api_key()
+    provider = current_provider()
+    key = current_api_key(provider)
     if not key:
         return jsonify({
-            "error": "Conecte sua chave OpenRouter para conversar.",
+            "error": f"Conecte sua chave de {PROVIDERS.get(provider, {}).get('label', 'IA')} para conversar.",
             "code": "no_key",
         }), 400
 
@@ -2268,9 +2447,9 @@ def chat_stream():
     model = settings["model"]
 
     def generate():
-        yield _sse({"type": "start", "model": model, "tools": settings["tools"]})
+        yield _sse({"type": "start", "model": model, "tools": settings["tools"], "provider": provider})
         try:
-            for event in stream_chat(messages, settings, model, key):
+            for event in stream_chat(messages, settings, model, key, provider):
                 yield _sse(event)
         except requests.Timeout:
             yield _sse({"type": "error", "error": "Tempo esgotado ao chamar a API"})
@@ -2287,10 +2466,11 @@ def chat_stream():
 
 @app.post("/api/chat")
 def chat():
-    key = current_api_key()
+    provider = current_provider()
+    key = current_api_key(provider)
     if not key:
         return jsonify({
-            "error": "Conecte sua chave OpenRouter para conversar.",
+            "error": f"Conecte sua chave de {PROVIDERS.get(provider, {}).get('label', 'IA')} para conversar.",
             "code": "no_key",
         }), 400
 
@@ -2334,10 +2514,9 @@ def chat():
         headers = {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "http://localhost:8080",
-            "X-Title": "NEXUS AI",
         }
-        r = _post_chat(payload, headers, stream=False, timeout=120)
+        headers.update(provider_headers(provider))
+        r = _post_chat(payload, headers, stream=False, timeout=120, base_url=provider_base(provider))
         body = r.json()
         message = (body.get("choices") or [{}])[0].get("message") or {}
         content = (message.get("content") or "").strip()

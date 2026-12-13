@@ -1772,8 +1772,17 @@ nexus</code>
             <p class="tool-desc"><code>nexus --celular</code> liga o aparelho • <code>nexus --status</code> mostra tudo.</p>
           </div>
 
+          <div class="field">
+            <label>Provedor de IA</label>
+            <div class="seg" id="providerSeg" role="group" aria-label="Provedor de IA">
+              <button type="button" data-provider="openrouter">OpenRouter<small>padrão</small></button>
+              <button type="button" data-provider="dahl">Dahl<small>DeepSeek V4 Flash</small></button>
+            </div>
+            <div class="desc">Cada provedor usa a <b>própria</b> chave e a própria lista de modelos. Você pode conectar os dois e alternar.</div>
+          </div>
+
           <div class="field" id="keyField">
-            <label>Sua chave OpenRouter</label>
+            <label id="keyFieldLabel">Sua chave OpenRouter</label>
             <div class="device-box">
               <div class="device-head">
                 <span class="device-dot" id="keyDot" aria-hidden="true"></span>
@@ -1786,13 +1795,15 @@ nexus</code>
                 <button class="btn" id="orKeyRemoveBtn" type="button" hidden>Remover chave</button>
               </div>
               <div class="desc" id="keyInfo" style="margin-top:10px"></div>
-              <input class="input" id="orClaimInput" type="text" placeholder="Código de conexão (da ferramenta nexus)" autocomplete="off" spellcheck="false" style="margin-top:10px" />
-              <div class="device-actions">
-                <button class="btn" id="orClaimBtn" type="button">Importar código de conexão</button>
+              <div id="claimBox">
+                <input class="input" id="orClaimInput" type="text" placeholder="Código de conexão (da ferramenta nexus)" autocomplete="off" spellcheck="false" style="margin-top:10px" />
+                <div class="device-actions">
+                  <button class="btn" id="orClaimBtn" type="button">Importar código de conexão</button>
+                </div>
               </div>
-              <div class="desc" style="margin-top:10px">
-                Sem chave ainda? Crie uma conta grátis na OpenRouter e pegue sua chave em
-                <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>.
+              <div class="desc" style="margin-top:10px" id="keyNoKeyLink">
+                <span id="keysPagePrefix">Sem chave ainda? Crie uma conta grátis na OpenRouter e pegue sua chave em</span>
+                <a id="keysPageLink" href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>.
               </div>
             </div>
           </div>
@@ -1909,7 +1920,7 @@ nexus</code>
               </span>
               <svg class="ms-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
             </button>
-            <div class="desc" id="modelDesc">Carregando modelos da OpenRouter...</div>
+            <div class="desc" id="modelDesc">Carregando modelos...</div>
             <div class="test-row">
               <button class="btn" id="testModelBtn" type="button">Testar modelo</button>
               <span class="test-result" id="testModelResult"></span>
@@ -2144,6 +2155,11 @@ nexus</code>
     const keyStatus = document.getElementById('keyStatus');
     const keyDesc = document.getElementById('keyDesc');
     const keyInfo = document.getElementById('keyInfo');
+    const providerSeg = document.getElementById('providerSeg');
+    const keyFieldLabel = document.getElementById('keyFieldLabel');
+    const keysPageLink = document.getElementById('keysPageLink');
+    const keysPagePrefix = document.getElementById('keysPagePrefix');
+    const claimBox = document.getElementById('claimBox');
     const orKeyInput = document.getElementById('orKeyInput');
     const orKeySaveBtn = document.getElementById('orKeySaveBtn');
     const orKeyRemoveBtn = document.getElementById('orKeyRemoveBtn');
@@ -2194,6 +2210,7 @@ nexus</code>
       } catch (e) {}
     }
     const DEFAULT_SETTINGS = {
+      provider: 'openrouter',
       model: 'deepseek/deepseek-chat',
       temperature: 0.4,
       max_tokens: 1400,
@@ -2201,6 +2218,25 @@ nexus</code>
       workdir: '',
       allow_storage: false,
       system_prompt: 'Você é um assistente de IA útil, direto e seguro, rodando no Termux (Android). Você ajuda com dúvidas, programação, comandos Linux e automação. Responda em português quando o usuário falar em português.'
+    };
+
+    // Provedores de IA (OpenRouter | Dahl). Cada um tem a própria chave e modelos.
+    let activeProvider = 'openrouter';
+    const PROVIDER_META = {
+      openrouter: {
+        label: 'OpenRouter',
+        keyHint: 'Cole sua chave: sk-or-v1-…',
+        keysPage: 'https://openrouter.ai/keys',
+        keysName: 'openrouter.ai/keys',
+        defaultModel: 'deepseek/deepseek-chat',
+      },
+      dahl: {
+        label: 'Dahl',
+        keyHint: 'Cole sua chave: dahl_…',
+        keysPage: 'https://dahl.global/account',
+        keysName: 'dahl.global/account',
+        defaultModel: 'deepseek-ai/DeepSeek-V4-Flash-0731',
+      },
     };
 
     let history = [];
@@ -3049,10 +3085,10 @@ nexus</code>
           toolCommand.textContent = 'curl -fsSL ' + location.origin + '/install.sh | bash\nnexus';
         }
         modelPill.textContent = (data.model || 'model').split('/').pop().slice(0, 16);
-        modelTag.textContent = 'modelo: ' + (data.model || '—');
+        modelTag.textContent = 'modelo: ' + (data.model || '—') + ' • ' + ((data.provider === 'dahl') ? 'Dahl' : 'OpenRouter');
         const toolsLabel = data.tools === 'full' ? 'ferramentas completas' : data.tools === 'read' ? 'somente leitura' : 'sem ferramentas';
         if (data.hasKey) setStatus('ok', 'Sistema online', 'Conectado • ' + (data.model || '—') + ' • ' + toolsLabel);
-        else setStatus('bad', 'Sem chave', 'Conecte sua chave OpenRouter em Configurações');
+        else setStatus('bad', 'Sem chave', 'Conecte sua chave ' + (data.provider === 'dahl' ? 'Dahl' : 'OpenRouter') + ' em Configurações');
       } catch (e) {
         setStatus('bad', 'Offline', 'Falha ao conectar no servidor NEXUS');
         modelPill.textContent = 'OFFLINE';
@@ -3180,12 +3216,13 @@ nexus</code>
     function updateModelDesc() {
       if (!modelsLoaded) {
         modelDesc.textContent = modelsLoading
-          ? 'Carregando modelos da OpenRouter...'
+          ? 'Carregando modelos do ' + providerMeta().label + '...'
           : 'Não foi possível carregar a lista. Toque no modelo para digitar um ID.';
         return;
       }
       const free = allModels.filter((m) => m.free).length;
-      modelDesc.textContent = allModels.length + ' modelos disponíveis (' + free + ' grátis). Toque acima para buscar e trocar.';
+      modelDesc.textContent = providerMeta().label + ': ' + allModels.length + ' modelos disponíveis'
+        + (free ? ' (' + free + ' grátis)' : '') + '. Toque acima para buscar e trocar.';
     }
 
     function modelItemEl(m) {
@@ -3332,8 +3369,9 @@ nexus</code>
     }
 
     function fillSettings(data) {
+      if (PROVIDER_META[data.provider]) activeProvider = data.provider;
       draftSettings = data;
-      selectedModel = data.model || DEFAULT_SETTINGS.model;
+      selectedModel = data.model || providerMeta().defaultModel;
       renderSelectedModel();
       tempInput.value = data.temperature != null ? data.temperature : 0.4;
       tempVal.textContent = Number(tempInput.value).toFixed(1);
@@ -3366,25 +3404,64 @@ nexus</code>
       }
     }
 
-    /* ---------------- chave OpenRouter da conta ---------------- */
+    /* ---------------- chave da conta (OpenRouter | Dahl) ---------------- */
     function fmtUsd(v) {
       const n = Number(v);
       return Number.isFinite(n) ? 'US$ ' + n.toFixed(2) : null;
     }
 
+    function fmtTokens(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return null;
+      return n.toLocaleString('pt-BR');
+    }
+
+    function providerMeta() {
+      return PROVIDER_META[activeProvider] || PROVIDER_META.openrouter;
+    }
+
+    function setProviderUI(p, opts) {
+      if (p && PROVIDER_META[p]) activeProvider = p;
+      const meta = providerMeta();
+      if (providerSeg) {
+        providerSeg.querySelectorAll('[data-provider]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-provider') === activeProvider);
+        });
+      }
+      if (keyFieldLabel) keyFieldLabel.textContent = 'Sua chave ' + meta.label;
+      if (orKeyInput) orKeyInput.placeholder = meta.keyHint;
+      if (keysPageLink) {
+        keysPageLink.href = meta.keysPage;
+        keysPageLink.textContent = meta.keysName;
+      }
+      if (keysPagePrefix) {
+        keysPagePrefix.textContent = activeProvider === 'dahl'
+          ? 'Sem chave ainda? Crie uma conta no Dahl e pegue sua chave em'
+          : 'Sem chave ainda? Crie uma conta grátis na OpenRouter e pegue sua chave em';
+      }
+      if (claimBox) claimBox.hidden = activeProvider !== 'openrouter';
+      if (opts && opts.resetKeyInput && orKeyInput) orKeyInput.value = '';
+      if (opts && opts.refresh) refreshKeyStatus();
+    }
+
     function renderKeyAccount(data) {
       if (!keyStatus) return;
       const d = data || {};
+      if (PROVIDER_META[d.provider]) activeProvider = d.provider;
+      const meta = providerMeta();
+      setProviderUI(activeProvider);
       const has = !!d.hasKey;
       keyDot.className = 'device-dot' + (has ? ' on' : ' warn');
-      keyStatus.textContent = has ? 'Chave conectada' : 'Nenhuma chave conectada';
+      keyStatus.textContent = has ? ('Chave ' + meta.label + ' conectada') : ('Nenhuma chave ' + meta.label + ' conectada');
       keyDesc.textContent = has
-        ? 'Esta conta conversa com a sua própria chave. ' + (d.keyMasked || '')
-        : 'Cole a sua chave abaixo para conversar. Ela fica criptografada apenas nesta conta.';
+        ? 'Esta conta conversa com a sua própria chave (' + meta.label + '). ' + (d.keyMasked || '')
+        : 'Cole a sua chave ' + meta.label + ' abaixo para conversar. Ela fica criptografada apenas nesta conta.';
       orKeyRemoveBtn.hidden = !has;
       const info = d.keyInfo || {};
       const parts = [];
       if (info.label) parts.push('Chave: ' + info.label);
+      const tokens = fmtTokens(info.available_tokens);
+      if (tokens) parts.push('Saldo: ' + tokens + ' tokens');
       const remaining = fmtUsd(info.limit_remaining);
       if (remaining) parts.push('Restante: ' + remaining);
       const usage = fmtUsd(info.usage);
@@ -3398,22 +3475,31 @@ nexus</code>
       if (accountState) accountState.textContent = has ? 'Chave conectada' : 'Falta conectar a chave';
     }
 
+    async function refreshKeyStatus() {
+      try {
+        const r = await fetch('/api/account/key', { cache: 'no-store' });
+        if (!r.ok) return;
+        renderKeyAccount(await r.json());
+      } catch (e) {}
+    }
+
     async function saveAccountKey() {
+      const meta = providerMeta();
       const key = orKeyInput.value.trim();
-      if (!key) { toast('Cole sua chave da OpenRouter', true); return; }
+      if (!key) { toast('Cole sua chave ' + meta.label, true); return; }
       orKeySaveBtn.disabled = true;
       orKeySaveBtn.textContent = 'Validando…';
       try {
         const r = await fetch('/api/account/key', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key }),
+          body: JSON.stringify({ key, provider: activeProvider }),
         });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.error || 'Não foi possível conectar a chave.');
         orKeyInput.value = '';
         renderKeyAccount(data);
-        toast('Chave conectada à sua conta');
+        toast('Chave ' + meta.label + ' conectada à sua conta');
         loadConfig();
       } catch (e) {
         toast(e.message, true);
@@ -3424,9 +3510,14 @@ nexus</code>
     }
 
     async function removeAccountKey() {
-      if (!window.confirm('Remover sua chave OpenRouter desta conta? Você precisará colá-la de novo para conversar.')) return;
+      const meta = providerMeta();
+      if (!window.confirm('Remover sua chave ' + meta.label + ' desta conta? Você precisará colá-la de novo para conversar.')) return;
       try {
-        const r = await fetch('/api/account/key', { method: 'DELETE' });
+        const r = await fetch('/api/account/key', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: activeProvider }),
+        });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.error || 'Não foi possível remover.');
         renderKeyAccount(data);
@@ -3530,6 +3621,28 @@ nexus</code>
     if (orKeySaveBtn) orKeySaveBtn.addEventListener('click', saveAccountKey);
     if (orKeyRemoveBtn) orKeyRemoveBtn.addEventListener('click', removeAccountKey);
     if (orClaimBtn) orClaimBtn.addEventListener('click', importClaimManual);
+    if (providerSeg) providerSeg.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-provider]');
+      if (!btn) return;
+      const p = btn.getAttribute('data-provider');
+      if (!PROVIDER_META[p] || p === activeProvider) return;
+      activeProvider = p;
+      selectedModel = PROVIDER_META[p].defaultModel;
+      modelsLoaded = false; modelsLoading = false; allModels = []; modelsInfo = {};
+      renderSelectedModel();
+      setProviderUI(p, { resetKeyInput: true });
+      refreshKeyStatus();
+      try {
+        await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: p, model: selectedModel }),
+        });
+      } catch (err) {}
+      modelsLoaded = false; modelsLoading = false;
+      loadModels();
+      loadConfig();
+    });
     if (orKeyInput) orKeyInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); saveAccountKey(); }
     });
@@ -3898,7 +4011,8 @@ nexus</code>
 
     async function saveSettings() {
       const payload = {
-        model: (selectedModel || '').trim() || DEFAULT_SETTINGS.model,
+        provider: activeProvider,
+        model: (selectedModel || '').trim() || providerMeta().defaultModel,
         temperature: Number(tempInput.value),
         max_tokens: Number(tokensInput.value) || 1400,
         tools: (draftSettings && draftSettings.tools) || 'read',
